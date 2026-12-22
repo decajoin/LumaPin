@@ -11,6 +11,7 @@ PATTERNS = (
     "lumapin.svg",
     "README.md",
     "docs/guide.md",
+    "docs/install.md",
     "docs/images/*.png",
     "shell/extension.js",
     "shell/metadata.json",
