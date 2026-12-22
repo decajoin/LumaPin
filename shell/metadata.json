@@ -1,0 +1,7 @@
+{
+    "uuid":"lumapin@local",
+    "name":"LumaPin",
+    "description":"Add Pin, Annotate, OCR and barcode recognition to the GNOME screenshot panel when opened by LumaPin.",
+    "shell-version":["50"],
+    "version":1
+}
