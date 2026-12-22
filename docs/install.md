@@ -1,6 +1,6 @@
 # 安装与维护
 
-[项目首页](../README.md) · [使用指南](guide.md)
+[项目首页](../README.zh-CN.md) · [使用指南](guide.md)
 
 ## 安装
 

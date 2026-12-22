@@ -10,6 +10,7 @@ PATTERNS = (
     "install*.sh",
     "lumapin.svg",
     "README.md",
+    "README.zh-CN.md",
     "docs/guide.md",
     "docs/install.md",
     "docs/images/*.png",
