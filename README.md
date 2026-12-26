@@ -62,12 +62,11 @@ cd LumaPin
 <details>
 <summary><strong>Optional: enable OCR and barcode scanning</strong></summary>
 
-Run these commands from the LumaPin directory. Tesseract handles text recognition. ZXing reads QR codes and barcodes.
+Run these commands from the LumaPin directory. Text recognition uses local RapidOCR (PP-OCRv6 ONNX) by default and falls back to Tesseract if RapidOCR is not installed. ZXing reads QR codes and barcodes.
 
 ```bash
-sudo apt install tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-chi-tra \
-  tesseract-ocr-eng python3-pip
-/usr/bin/python3 -m pip install --target .deps --no-deps zxing-cpp==3.2.2
+sudo apt install python3-pip
+/usr/bin/python3 -m pip install --target .deps rapidocr onnxruntime zxing-cpp==3.2.2
 ```
 
 </details>

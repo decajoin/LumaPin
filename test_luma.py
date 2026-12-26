@@ -157,44 +157,46 @@ class Tests(unittest.TestCase):
         self.assertEqual(detect_box(im, (130, 150)), (30, 50, 440, 260))
 
     def test_editor(self):
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "editor.OPTIONS_FILE", Path(tmp) / "options.json"
+        ):
+            c = Canvas(App(), Image.new("RGB", (600, 400), "white"), pix, choose)
 
-        c = Canvas(App(), Image.new("RGB", (600, 400), "white"), pix, choose)
+            def drag(a, b):
+                for point, event in (
+                    (a, Gdk.EventType.BUTTON_PRESS),
+                    (b, Gdk.EventType.MOTION_NOTIFY),
+                    (b, Gdk.EventType.BUTTON_RELEASE),
+                ):
+                    c.pointer(
+                        None,
+                        SimpleNamespace(
+                            x=point[0], y=point[1], button=1, state=0, type=event
+                        ),
+                    )
 
-        def drag(a, b):
-            for point, event in (
-                (a, Gdk.EventType.BUTTON_PRESS),
-                (b, Gdk.EventType.MOTION_NOTIFY),
-                (b, Gdk.EventType.BUTTON_RELEASE),
-            ):
-                c.pointer(
-                    None,
-                    SimpleNamespace(
-                        x=point[0], y=point[1], button=1, state=0, type=event
-                    ),
-                )
-
-        c.buttons["矩形"].set_active(True)
-        drag((50, 30), (160, 140))
-        c.buttons["选择"].set_active(True)
-        drag((80, 70), (90, 80))
-        self.assertEqual(c.marks[0].bounds(), (60, 40, 170, 150))
-        drag((170, 150), (200, 200))
-        self.assertEqual(c.marks[0].bounds(), (60, 40, 200, 200))
-        c.size.set_value(10)
-        self.assertEqual(c.marks[0].width, 10)
-        c.duplicate()
-        self.assertEqual(len(c.marks), 2)
-        c.delete()
-        c.undo()
-        self.assertEqual(len(c.marks), 2)
-        c.redo()
-        self.assertEqual(len(c.marks), 1)
-        expected = c.output().tobytes()
-        c.zoom(0.5)
-        self.assertEqual(c.output().tobytes(), expected)
-        c.commit(())
-        self.assertEqual(c.output().tobytes(), c.base.tobytes())
-        c.destroy()
+            c.buttons["矩形"].set_active(True)
+            drag((50, 30), (160, 140))
+            c.buttons["选择"].set_active(True)
+            drag((80, 70), (90, 80))
+            self.assertEqual(c.marks[0].bounds(), (60, 40, 170, 150))
+            drag((170, 150), (200, 200))
+            self.assertEqual(c.marks[0].bounds(), (60, 40, 200, 200))
+            c.size.set_value(10)
+            self.assertEqual(c.marks[0].width, 10)
+            c.duplicate()
+            self.assertEqual(len(c.marks), 2)
+            c.delete()
+            c.undo()
+            self.assertEqual(len(c.marks), 2)
+            c.redo()
+            self.assertEqual(len(c.marks), 1)
+            expected = c.output().tobytes()
+            c.zoom(0.5)
+            self.assertEqual(c.output().tobytes(), expected)
+            c.commit(())
+            self.assertEqual(c.output().tobytes(), c.base.tobytes())
+            c.destroy()
 
     def test_all_styles(self):
         from marks import TOOLS, Mark, render
@@ -248,6 +250,14 @@ class InteractionTests(unittest.TestCase):
     ctrl = Gdk.ModifierType.CONTROL_MASK
 
     def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        opts_patch = patch("editor.OPTIONS_FILE", Path(self._tmp.name) / "options.json")
+        opts_patch.start()
+        self.addCleanup(opts_patch.stop)
+        ocr_patch = patch("actions.OCR_PREFS_FILE", Path(self._tmp.name) / "ocr.json")
+        ocr_patch.start()
+        self.addCleanup(ocr_patch.stop)
         self.c = Canvas(App(), Image.new("RGB", (600, 400), "white"), pix, choose)
         self.addCleanup(self.c.destroy)
 
@@ -656,9 +666,247 @@ class InteractionTests(unittest.TestCase):
         try:
             result = recognize(im, "ocr")
         except FileNotFoundError:
-            self.skipTest("tesseract unavailable")
+            self.skipTest("ocr engine unavailable")
         self.assertIn("2026", result)
         self.assertIn("截图", result.replace(" ", ""))
+
+    def test_ocr_dark_mode_and_multiline(self):
+        from actions import recognize
+        from marks import font
+
+        im = Image.new("RGB", (600, 140), (26, 29, 38))
+        draw = ImageDraw.Draw(im)
+        draw.text((16, 14), "LumaPin OCR 测试", fill=(235, 240, 250), font=font(24))
+        draw.text((16, 78), "Hello_World 2026!", fill=(150, 220, 165), font=font(22))
+        result = recognize(im, "ocr", "fast")
+        lines = [line for line in result.splitlines() if line.strip()]
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertIn("LumaPin", result)
+        self.assertIn("测试", result)
+        self.assertIn("2026", result)
+
+    def test_ocr_layout_format_blocks(self):
+        from ocr import format_blocks
+
+        boxes = [
+            [[10, 10], [80, 10], [80, 30], [10, 30]],
+            [[220, 11], [300, 11], [300, 31], [220, 31]],
+            [[10, 42], [110, 42], [110, 62], [10, 62]],
+            [[10, 120], [120, 120], [120, 140], [10, 140]],
+        ]
+        txts = ["设计", "100%", "第二行内容", "新段落"]
+        out = format_blocks(boxes, txts, [0.99, 0.98, 0.99, 0.97])
+        self.assertEqual(out, "设计  100%\n第二行内容\n\n新段落")
+
+    def test_ocr_markdown_table_and_structure(self):
+        from ocr import format_markdown
+
+        def box(x1, y1, x2, y2):
+            return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+        boxes = [
+            box(40, 20, 300, 62),
+            box(40, 88, 520, 110),
+            box(40, 150, 130, 172),
+            box(260, 150, 400, 172),
+            box(500, 150, 620, 172),
+            box(40, 200, 160, 222),
+            box(260, 200, 340, 222),
+            box(500, 200, 660, 222),
+            box(500, 228, 610, 250),
+            box(40, 278, 150, 300),
+            box(500, 278, 630, 300),
+            box(40, 340, 260, 362),
+            box(72, 372, 290, 394),
+        ]
+        txts = [
+            "模型对比",
+            "核心差异说明：",
+            "组件",
+            "增长方式",
+            "备注",
+            "KV | Cache",
+            "线性",
+            "按请求保存，显存",
+            "随上下文增长",
+            "投影矩阵",
+            "全局共享",
+            "• 支持离线推理",
+            "• 嵌套子项",
+        ]
+        out = format_markdown(boxes, txts)
+        self.assertIn("# 模型对比", out)
+        self.assertIn("| 组件 | 增长方式 | 备注 |", out)
+        self.assertIn("| --- | --- | --- |", out)
+        self.assertIn("| KV \\| Cache | 线性 | 按请求保存，显存随上下文增长 |", out)
+        self.assertIn("| 投影矩阵 |  | 全局共享 |", out)
+        self.assertIn("- 支持离线推理\n  - 嵌套子项", out)
+
+    def test_ocr_zebra_multiline_table(self):
+        from actions import recognize
+        from marks import font
+
+        im = Image.new("RGB", (760, 260), "white")
+        draw = ImageDraw.Draw(im)
+        # Header band + alternating zebra bands
+        draw.rectangle((0, 0, 760, 56), fill=(238, 243, 250))
+        draw.rectangle((0, 56, 760, 158), fill=(255, 255, 255))
+        draw.rectangle((0, 158, 760, 260), fill=(246, 247, 249))
+        f = font(22)
+        draw.text((24, 14), "编号", fill="black", font=f)
+        draw.text((150, 14), "说明", fill="black", font=f)
+        draw.text((540, 14), "状态", fill="black", font=f)
+
+        draw.text((28, 72), "1", fill="black", font=f)
+        draw.text((150, 72), "第一行文字较长会自动", fill="black", font=f)
+        draw.text((150, 108), "换行到下面显示", fill="black", font=f)
+        draw.text((540, 72), "已完成", fill="black", font=f)
+
+        draw.text((28, 174), "2", fill="black", font=f)
+        draw.text((150, 174), "第二项支持中英混排", fill="black", font=f)
+        draw.text((150, 210), "与多列对齐", fill="black", font=f)
+        draw.text((540, 174), "正常", fill="black", font=f)
+
+        out = recognize(im, "ocr", "fast", markdown=True)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("| 编号 | 说明 | 状态 |", lines[0])
+        self.assertEqual(lines[1], "| --- | --- | --- |")
+        self.assertIn("自动换行", lines[2])
+        self.assertIn("已完成", lines[2])
+        self.assertIn("多列对齐", lines[3])
+        self.assertIn("正常", lines[3])
+
+    def test_ocr_tesseract_fallback(self):
+        from actions import recognize
+        from marks import font
+
+        im = Image.new("RGB", (520, 90), (24, 26, 32))
+        ImageDraw.Draw(im).text((16, 14), "截图标注 2026", fill=(240, 240, 240), font=font(38))
+        try:
+            result = recognize(im, "ocr", "tesseract")
+        except (FileNotFoundError, RuntimeError):
+            self.skipTest("tesseract unavailable")
+        self.assertIn("2026", result)
+        self.assertIn("截图", result)
+
+    def test_options_preference_and_swatches(self):
+        c = self.c
+        c.buttons["矩形"].set_active(True)
+        c.size.set_value(11)
+        c.pick_swatch(None, "#2866db")
+        self.assertEqual(c.options["矩形"].color, "#2866db")
+        self.assertEqual(c.options["矩形"].width, 11)
+        # Solid redaction mosaic should unlock the color picker.
+        c.buttons["马赛克"].set_active(True)
+        self.assertFalse(c.color.get_sensitive())
+        c.style.set_active(3)  # 实色遮挡
+        self.assertTrue(c.color.get_sensitive())
+        c.pick_swatch(None, "#ffffff")
+        self.assertEqual(c.options["马赛克"].color, "#ffffff")
+        # Reload in a fresh Canvas and verify persistence.
+        fresh = Canvas(App(), c.base, pix, choose)
+        self.addCleanup(fresh.destroy)
+        fresh.buttons["矩形"].set_active(True)
+        self.assertEqual(fresh.size.get_value(), 11)
+        self.assertEqual(fresh.params("矩形")["color"], "#2866db")
+
+    def test_tool_shortcuts_and_capslock(self):
+        c = self.c
+
+        def key(name, mask=0):
+            e = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            e.keyval = Gdk.keyval_from_name(name)
+            e.state = mask
+            return c.key(None, e)
+
+        self.assertTrue(key("r"))
+        self.assertEqual(c.tool, "矩形")
+        self.assertTrue(key("P"))  # CapsLock uppercase
+        self.assertEqual(c.tool, "画笔")
+        self.assertTrue(key("v"))
+        self.assertEqual(c.tool, "选择")
+        self.assertTrue(key("I"))
+        self.assertTrue(c.picking)
+        self.assertTrue(key("Escape"))
+        self.assertFalse(c.picking)
+
+    def test_repeated_tolerant(self):
+        import numpy as np
+        from marks import Mark, repeats
+
+        im = Image.new("RGB", (260, 130), "white")
+        patch = Image.effect_noise((32, 22), 60).convert("RGB")
+        im.paste(patch, (24, 12))
+        noisy = np.clip(np.asarray(patch, dtype=np.int16) + 4, 0, 255).astype(np.uint8)
+        im.paste(Image.fromarray(noisy), (120, 80))
+        m = Mark("马赛克", ((24, 12), (55, 33)), style="相同区域")
+        found = repeats(im, m)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[1].bounds(), (120, 80, 151, 101))
+
+    def test_detect_small_button(self):
+        im = Image.new("RGB", (400, 300), (245, 247, 250))
+        ImageDraw.Draw(im).rectangle((120, 90, 159, 117), fill=(40, 102, 219))
+        self.assertEqual(detect_box(im, (140, 104)), (120, 90, 160, 118))
+
+    def test_qr_inverted_and_tiny(self):
+        from actions import recognize
+        from PIL import ImageOps
+        import numpy as np
+
+        try:
+            import zxingcpp as zx
+        except ImportError:
+            self.skipTest("zxing-cpp unavailable")
+        qr = zx.create_barcode("https://lumapin.local/qr", zx.BarcodeFormat.QRCode)
+        raw = Image.fromarray(np.asarray(zx.write_barcode_to_image(qr, scale=2))).convert(
+            "RGB"
+        )
+        # Tight crop (no quiet zone) + dark-mode inverted
+        tight = raw.crop(raw.getbbox() or (0, 0, *raw.size))
+        inverted = ImageOps.invert(tight)
+        self.assertEqual(recognize(tight, "qr"), "https://lumapin.local/qr")
+        self.assertEqual(recognize(inverted, "qr"), "https://lumapin.local/qr")
+
+    def test_note_pin_pango(self):
+        from inline_text import render_note_image
+
+        note = render_note_image("中文便签 Hello World", size=20)
+        self.assertGreater(note.width, 100)
+        self.assertGreater(note.height, 40)
+        swatch = render_note_image("#2866DB", color_banner="#2866DB")
+        self.assertEqual(swatch.getpixel((10, 10)), (40, 102, 219))
+
+    def test_ocr_embedded_table(self):
+        from actions import recognize
+        from marks import font
+
+        im = Image.new("RGB", (760, 420), "white")
+        draw = ImageDraw.Draw(im)
+        f = font(22)
+        draw.text((24, 18), "性能测试说明如下：", fill="black", font=f)
+        # Embedded zebra table from y=80..320
+        draw.rectangle((0, 80, 760, 134), fill=(236, 242, 250))
+        draw.rectangle((0, 134, 760, 226), fill=(255, 255, 255))
+        draw.rectangle((0, 226, 760, 318), fill=(245, 247, 250))
+        draw.text((24, 94), "项目", fill="black", font=f)
+        draw.text((220, 94), "说明", fill="black", font=f)
+        draw.text((580, 94), "结果", fill="black", font=f)
+        draw.text((24, 148), "模式A", fill="black", font=f)
+        draw.text((220, 148), "支持多行自动拼接", fill="black", font=f)
+        draw.text((220, 182), "用于测试嵌入表格", fill="black", font=f)
+        draw.text((580, 148), "通过", fill="black", font=f)
+        draw.text((24, 240), "模式B", fill="black", font=f)
+        draw.text((220, 240), "保持正文与表格分离", fill="black", font=f)
+        draw.text((580, 240), "正常", fill="black", font=f)
+        draw.text((24, 355), "结论：全部测试通过。", fill="black", font=f)
+
+        out = recognize(im, "ocr", "fast", markdown=True)
+        self.assertIn("性能测试说明如下", out)
+        self.assertIn("| 项目 | 说明 | 结果 |", out)
+        self.assertIn("多行自动拼接用于测试嵌入表格", out)
+        self.assertIn("全部测试通过", out)
 
 
 if __name__ == "__main__":

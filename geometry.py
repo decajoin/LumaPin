@@ -101,8 +101,8 @@ def transform(m, key, delta, size, shift):
             p = constrain(points[key - 1 if key else 1], p, size, True)
         points[key] = p
         return replace(m, points=tuple(points))
-    if brush(m) and (x, y) == (r, b):
-        return {}
+    if brush(m) and (l, t) == (r, b):
+        return m
     if m.tool in ("文字", "序号", "水印"):
         factor = 1 + (dx * (r - l) + dy * (b - t)) / max(1, (r - l) ** 2 + (b - t) ** 2)
         return replace(

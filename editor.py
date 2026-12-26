@@ -1,5 +1,6 @@
 from geometry import brush, nodes, handles, handle_at, hit, constrain, transform
 from dataclasses import replace
+import json
 from pathlib import Path
 import sys
 import gi
@@ -8,10 +9,40 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
 from PIL import Image, ImageDraw
 from raster import Raster, paint_surface, surface
-from actions import copy_text, menu_for, scan, crop_box
+from actions import copy_image, copy_text, menu_for, scan, crop_box
 from marks import DEFAULT_FONT, Mark, TOOLS, paint, render, repeats
 
 FONT_FILE = Path(GLib.get_user_config_dir()) / "lumapin" / "font-family"
+OPTIONS_FILE = Path(GLib.get_user_config_dir()) / "lumapin" / "options.json"
+SWATCHES = (
+    "#eb3649",
+    "#f97316",
+    "#ffdc21",
+    "#22c55e",
+    "#2866db",
+    "#8b5cf6",
+    "#151922",
+    "#ffffff",
+)
+TOOL_KEYS = {
+    "v": "选择",
+    "a": "箭头",
+    "r": "矩形",
+    "e": "椭圆",
+    "l": "直线",
+    "k": "折线",
+    "p": "画笔",
+    "h": "荧光笔",
+    "t": "文字",
+    "n": "序号",
+    "m": "马赛克",
+    "b": "模糊",
+    "g": "聚光灯",
+    "z": "放大镜",
+    "w": "水印",
+    "x": "橡皮擦",
+}
+KEY_FOR_TOOL = {tool: key for key, tool in TOOL_KEYS.items()}
 
 
 class Canvas(Gtk.Window):
@@ -25,8 +56,10 @@ class Canvas(Gtk.Window):
         self.history = []
         self.future = []
         self.tool = "箭头"
-        self.options = {}
+        self.options = self._load_options()
         self.selected = self.drag = self.poly = None
+        self.panning = None
+        self.underlay_idx = None
         self.entry = None
         self.sync = False
         self.connect("delete-event", lambda *_: self.cancel())
@@ -88,6 +121,8 @@ class Canvas(Gtk.Window):
             b = Gtk.RadioButton.new_with_label_from_widget(group, t)
             b.set_mode(False)
             b.set_can_focus(False)
+            if t in KEY_FOR_TOOL:
+                b.set_tooltip_text(f"{t}（快捷键 {KEY_FOR_TOOL[t].upper()}）")
             group = b
             b.connect(
                 "toggled",
@@ -113,6 +148,24 @@ class Canvas(Gtk.Window):
         self.color.set_can_focus(False)
         self.color.set_title("标注颜色")
         side.add(self.color)
+        self.swatch_box = Gtk.Grid(
+            column_spacing=4, row_spacing=4, column_homogeneous=True
+        )
+        for idx, hex_color in enumerate(SWATCHES):
+            swatch = Gtk.Button()
+            swatch.set_can_focus(False)
+            swatch.set_size_request(24, 20)
+            swatch.set_tooltip_text(hex_color.upper())
+            prov = Gtk.CssProvider()
+            border = "#cbd5e1" if hex_color.lower() == "#ffffff" else hex_color
+            prov.load_from_data(
+                f"button {{background:{hex_color};border:1px solid {border};"
+                f"border-radius:5px;min-width:18px;min-height:18px;padding:0;}}".encode()
+            )
+            swatch.get_style_context().add_provider(prov, 800)
+            swatch.connect("clicked", self.pick_swatch, hex_color)
+            self.swatch_box.attach(swatch, idx % 4, idx // 4, 1, 1)
+        side.add(self.swatch_box)
         self.size = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 64, 1)
         self.alpha = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 1)
         self.size_name = Gtk.Label(xalign=0)
@@ -154,7 +207,7 @@ class Canvas(Gtk.Window):
         ]:
             events.connect(name, self.pointer)
         events.connect("scroll-event", self.scroll)
-        pane = Gtk.ScrolledWindow()
+        pane = self.pane = Gtk.ScrolledWindow()
         pane.get_style_context().add_class("canvas")
         self.layer = Gtk.Overlay()
         self.layer.add(events)
@@ -255,13 +308,74 @@ class Canvas(Gtk.Window):
         if self.entry:
             self.entry.grab_focus()
 
+    def _load_options(self):
+        loaded = {}
+        try:
+            raw = json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return loaded
+        if not isinstance(raw, dict):
+            return loaded
+        for t, cfg in raw.items():
+            if t not in TOOLS or not isinstance(cfg, dict):
+                continue
+            try:
+                color = str(cfg.get("color", "#eb3649"))
+                rgba = Gdk.RGBA()
+                if not rgba.parse(color):
+                    continue
+                width = max(1, min(120 if t in ("文字", "水印") else 48, int(cfg.get("width", 4))))
+                style = str(cfg.get("style", ""))
+                if TOOLS[t] and style not in TOOLS[t]:
+                    style = TOOLS[t][0]
+                alpha = max(13, min(255, int(cfg.get("alpha", 255))))
+                loaded[t] = Mark(t, (), color, width, style, alpha=alpha)
+            except (TypeError, ValueError):
+                continue
+        return loaded
+
+    def _save_options(self):
+        payload = {
+            t: {
+                "color": m.color,
+                "width": m.width,
+                "style": m.style,
+                "alpha": m.alpha,
+            }
+            for t, m in self.options.items()
+            if t in TOOLS
+        }
+        try:
+            OPTIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            GLib.file_set_contents(
+                str(OPTIONS_FILE),
+                json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+        except (OSError, GLib.Error):
+            pass
+
+    def pick_swatch(self, _, hex_color):
+        if not self.color.get_sensitive():
+            return
+        rgba = Gdk.RGBA()
+        if rgba.parse(hex_color):
+            self.color.set_rgba(rgba)
+            self.changed()
+
+    def _color_allowed(self, t, style):
+        if t in ("选择", "模糊", "橡皮擦", "聚光灯"):
+            return False
+        if t == "马赛克":
+            return style == "实色遮挡"
+        return True
+
     def configure(self, t, m=None):
         self.sync = True
         self.scroll_remainder = 0.0
         default = Mark(
             t,
             (),
-            "#ffdc21" if t == "荧光笔" else "#eb3649",
+            "#ffdc21" if t == "荧光笔" else ("#151922" if t == "马赛克" else "#eb3649"),
             {
                 "文字": 28,
                 "水印": 30,
@@ -273,8 +387,8 @@ class Canvas(Gtk.Window):
             TOOLS[t][0] if TOOLS[t] else "",
             alpha={"荧光笔": 106, "水印": 78}.get(t, 255),
         )
-        self.font_button.set_visible(t == "文字")
-        if t == "文字":
+        self.font_button.set_visible(t in ("文字", "水印"))
+        if t in ("文字", "水印"):
             self.display_font(m.family if m is not None else self.last_font())
         m = m or self.options.get(t, default)
         self.style.remove_all()
@@ -290,9 +404,9 @@ class Canvas(Gtk.Window):
         self.size.set_value(m.width)
         self.alpha.set_value(round(m.alpha * 100 / 255))
         self.size.set_sensitive(t not in ("选择", "聚光灯"))
-        self.color.set_sensitive(
-            t not in ("选择", "马赛克", "模糊", "橡皮擦", "聚光灯")
-        )
+        can_color = self._color_allowed(t, m.style)
+        self.color.set_sensitive(can_color)
+        self.swatch_box.set_sensitive(can_color)
         self.alpha.set_sensitive(
             t not in ("选择", "马赛克", "模糊", "橡皮擦", "放大镜")
         )
@@ -303,7 +417,7 @@ class Canvas(Gtk.Window):
         return dict(
             color="#%02x%02x%02x"
             % tuple(round(v * 255) for v in (c.red, c.green, c.blue)),
-            family=self.family if t == "文字" else DEFAULT_FONT,
+            family=self.family if t in ("文字", "水印") else DEFAULT_FONT,
             width=int(self.size.get_value()),
             style=self.style.get_active_text() if TOOLS[t] else "",
             alpha=round(self.alpha.get_value() * 2.55),
@@ -312,9 +426,19 @@ class Canvas(Gtk.Window):
     def changed(self, *_):
         if self.sync:
             return
+        active_tool = (
+            "文字"
+            if self.entry
+            else (self.marks[self.selected].tool if self.selected is not None else self.tool)
+        )
+        active_style = self.style.get_active_text() if TOOLS[active_tool] else ""
+        can_color = self._color_allowed(active_tool, active_style)
+        self.color.set_sensitive(can_color)
+        self.swatch_box.set_sensitive(can_color)
         if self.entry:
             self.entry.mark = replace(self.entry.mark, **self.params("文字"))
             self.options["文字"] = Mark("文字", (), **self.params("文字"))
+            self._save_options()
             self.entry.restyle()
             self.entry.grab_focus()
             return
@@ -326,18 +450,50 @@ class Canvas(Gtk.Window):
                 changed = replace(changed, points=((l, t), (r, b)))
             if self.tool == m.tool:
                 self.options[self.tool] = replace(changed, points=(), text="")
+                self._save_options()
             self.update(changed)
         else:
             self.options[self.tool] = Mark(self.tool, (), **self.params(self.tool))
+            self._save_options()
             if self.drag:
                 self.drag = replace(self.drag, **self.params(self.tool))
                 self.draw(self.drag)
 
-    def zoom(self, k):
-        self.scale = max(min(0.05, self.fit), min(k, 5, 6000 / max(self.base.size)))
+    def zoom(self, k, anchor=None):
+        old_scale = self.scale
+        new_scale = max(min(0.05, self.fit), min(k, 5, 6000 / max(self.base.size)))
+        self.scale = new_scale
         if self.entry:
             self.entry.restyle()
         self.draw()
+        if anchor is not None and new_scale != old_scale and getattr(self, "pane", None):
+            ax, ay = anchor
+            hadj = self.pane.get_hadjustment()
+            vadj = self.pane.get_vadjustment()
+            old_w, old_h = self.base.width * old_scale, self.base.height * old_scale
+            off_x = max(0.0, (hadj.get_page_size() - old_w) / 2.0)
+            off_y = max(0.0, (vadj.get_page_size() - old_h) / 2.0)
+            vx = ax + off_x - hadj.get_value()
+            vy = ay + off_y - vadj.get_value()
+            ix, iy = ax / old_scale, ay / old_scale
+
+            def recenter():
+                if not self.get_visible():
+                    return False
+                new_w, new_h = self.base.width * new_scale, self.base.height * new_scale
+                noff_x = max(0.0, (hadj.get_page_size() - new_w) / 2.0)
+                noff_y = max(0.0, (vadj.get_page_size() - new_h) / 2.0)
+                tx = ix * new_scale + noff_x - vx
+                ty = iy * new_scale + noff_y - vy
+                hadj.set_value(
+                    max(hadj.get_lower(), min(hadj.get_upper() - hadj.get_page_size(), tx))
+                )
+                vadj.set_value(
+                    max(vadj.get_lower(), min(vadj.get_upper() - vadj.get_page_size(), ty))
+                )
+                return False
+
+            GLib.idle_add(recenter)
 
     def scroll(self, widget, e):
         if e.direction == Gdk.ScrollDirection.SMOOTH:
@@ -350,7 +506,12 @@ class Canvas(Gtk.Window):
             return False
         if e.state & Gdk.ModifierType.CONTROL_MASK:
             self.scroll_remainder = 0.0
-            self.zoom(self.scale * 1.2**step)
+            anchor = (
+                (e.x, e.y)
+                if widget is not None and hasattr(e, "x") and hasattr(e, "y")
+                else None
+            )
+            self.zoom(self.scale * 1.2**step, anchor=anchor)
         elif self.size.get_sensitive():
             if e.direction == Gdk.ScrollDirection.SMOOTH:
                 if step * self.scroll_remainder < 0:
@@ -382,9 +543,24 @@ class Canvas(Gtk.Window):
         if group is not None:
             return render(self.base, group)
         if moving is not None:
+            if self.cloning:
+                return render(
+                    self.base,
+                    self.marks + (moving,),
+                    composite=self.composite,
+                    start=len(self.marks),
+                )
+            idx = self.selected
+            if self.underlay is None or self.underlay_idx != idx:
+                self.underlay = (
+                    render(self.base, self.marks[:idx]) if idx > 0 else self.base
+                )
+                self.underlay_idx = idx
             return render(
                 self.base,
-                self.marks + (moving,) if self.cloning else self.replaced(moving),
+                self.replaced(moving),
+                composite=self.underlay,
+                start=idx,
             )
         if extra:
             image = self.composite.copy()
@@ -504,6 +680,7 @@ class Canvas(Gtk.Window):
                     image = self.underlay
             if not moving:
                 self.underlay = None
+                self.underlay_idx = None
             if (
                 self.dirty
                 and previous
@@ -892,6 +1069,38 @@ class Canvas(Gtk.Window):
                     f"{value}   RGB {rgb}   ·   点击取色并复制 HEX   ·   Esc 取消"
                 )
             return
+        if e.type == Gdk.EventType.BUTTON_PRESS and e.button == 2 and getattr(self, "pane", None):
+            hadj = self.pane.get_hadjustment()
+            vadj = self.pane.get_vadjustment()
+            self.panning = (e.x_root, e.y_root, hadj.get_value(), vadj.get_value())
+            if widget and widget.get_window():
+                widget.get_window().set_cursor(
+                    Gdk.Cursor.new_from_name(self.get_display(), "grabbing")
+                )
+            return
+        if self.panning:
+            if e.type == Gdk.EventType.MOTION_NOTIFY:
+                ox, oy, hx, vy = self.panning
+                hadj = self.pane.get_hadjustment()
+                vadj = self.pane.get_vadjustment()
+                hadj.set_value(
+                    max(
+                        hadj.get_lower(),
+                        min(hadj.get_upper() - hadj.get_page_size(), hx - (e.x_root - ox)),
+                    )
+                )
+                vadj.set_value(
+                    max(
+                        vadj.get_lower(),
+                        min(vadj.get_upper() - vadj.get_page_size(), vy - (e.y_root - oy)),
+                    )
+                )
+                return
+            if e.type == Gdk.EventType.BUTTON_RELEASE and e.button == 2:
+                self.panning = None
+                self.cursor_name = None
+                self.hover(widget, pt, e.state)
+                return
         if e.type == Gdk.EventType.DOUBLE_BUTTON_PRESS and e.button == 1:
             if self.poly:
                 self.end_poly()
@@ -1043,35 +1252,30 @@ class Canvas(Gtk.Window):
             self.draw(m)
 
     def key(self, _, e):
-        name = Gdk.keyval_name(e.keyval)
+        name = Gdk.keyval_name(e.keyval) or ""
+        low = name.lower()
+        ctrl = bool(e.state & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(e.state & Gdk.ModifierType.MOD1_MASK)
+        shift = bool(e.state & Gdk.ModifierType.SHIFT_MASK)
         if self.entry:
             if self.entry.preedit:
                 return False
-            if e.state & Gdk.ModifierType.CONTROL_MASK and name in ("z", "Z", "y"):
-                self.entry.undo_text(name != "z")
+            if ctrl and low in ("z", "y"):
+                self.entry.undo_text(low == "y" or shift)
                 return True
-            if name == "Escape" or (
-                name in ("Return", "KP_Enter")
-                and e.state & Gdk.ModifierType.CONTROL_MASK
-            ):
+            if name == "Escape" or (name in ("Return", "KP_Enter") and ctrl):
                 self.end_text()
                 return True
             return False
-        if (
-            name in ("asterisk", "8")
-            and e.state & Gdk.ModifierType.SHIFT_MASK
-            and not self.drag
-        ):
+        if name in ("asterisk", "8") and shift and not ctrl and not alt and not self.drag:
             self.buttons["文字"].set_active(True)
         elif name == "Escape" and self.picking:
             self.picking = False
             self.draw()
-        elif (
-            name == "i"
-            and not e.state & Gdk.ModifierType.CONTROL_MASK
-            and not self.drag
-        ):
+        elif low == "i" and not ctrl and not alt and not self.drag:
             self.pick()
+        elif not ctrl and not alt and not self.drag and low in TOOL_KEYS:
+            self.buttons[TOOL_KEYS[low]].set_active(True)
         elif self.selected is not None and name in ("bracketleft", "bracketright"):
             self.reorder(self.selected + (1 if name == "bracketright" else -1))
         elif name == "Escape":
@@ -1093,7 +1297,7 @@ class Canvas(Gtk.Window):
             "Up",
             "Down",
         ):
-            delta = 10 if e.state & Gdk.ModifierType.SHIFT_MASK else 1
+            delta = 10 if shift else 1
             dx, dy = {
                 "Left": (-delta, 0),
                 "Right": (delta, 0),
@@ -1112,17 +1316,18 @@ class Canvas(Gtk.Window):
                 and h + dy < self.base.height
             ):
                 self.update(m.move(dx, dy))
-        elif e.state & Gdk.ModifierType.CONTROL_MASK:
+        elif ctrl:
+            if low == "z":
+                (self.redo if shift else self.undo)()
+                return True
             action = {
                 "a": self.select_all,
                 "o": lambda: scan(self, self.output(), "ocr"),
                 "d": self.duplicate,
-                "z": self.undo,
-                "Z": self.redo,
                 "y": self.redo,
                 "s": self.save,
                 "c": self.copy,
-            }.get(name)
+            }.get(low)
             if not action:
                 return False
             action()
@@ -1142,7 +1347,7 @@ class Canvas(Gtk.Window):
         if self.apply_pin:
             self.apply_pin(image, (self.base, self.marks))
             if action == "copy":
-                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(self.pix(image))
+                copy_image(image, self.pix)
         elif action == "pin":
             self.app.quick_done(action, image, (self.base, self.marks))
         else:
@@ -1159,7 +1364,7 @@ class Canvas(Gtk.Window):
         return True
 
     def copy(self):
-        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(self.pix(self.output()))
+        copy_image(self.output(), self.pix)
         self.status.set_text("已复制到剪贴板")
 
     def save(self):

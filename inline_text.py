@@ -26,6 +26,74 @@ def layout_for(mark, scale=1):
     return layout
 
 
+def _rounded_rect(cr, x, y, w, h, r):
+    import math
+
+    r = max(0.0, min(float(r), w / 2.0, h / 2.0))
+    if r <= 0:
+        cr.rectangle(x, y, w, h)
+        return
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+def render_note_image(text, family="Noto Sans CJK SC", size=20, max_width=540, color_banner=None):
+    """Render a crisp note/color pin image using PangoCairo (with PIL fallback)."""
+    from PIL import ImageDraw, ImageFont
+
+    if not has_cairo():
+        import textwrap
+
+        f = ImageFont.truetype(
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", size, index=2
+        )
+        lines = "\n".join(textwrap.fill(s, 32) for s in text.splitlines())
+        w, h = ImageDraw.Draw(Image.new("RGB", (1, 1))).multiline_textbbox(
+            (0, 0), lines, font=f
+        )[2:]
+        im = Image.new("RGB", (w + 40, h + 40 + (90 if color_banner else 0)), "#fff8d9")
+        d = ImageDraw.Draw(im)
+        if color_banner:
+            d.rectangle((0, 0, w + 40, 90), color_banner)
+        d.multiline_text((20, 110 if color_banner else 20), lines, "#152535", f)
+        return im
+
+    import cairo
+
+    ctx = PangoCairo.FontMap.get_default().create_context()
+    layout = Pango.Layout.new(ctx)
+    desc = Pango.FontDescription()
+    desc.set_family(family)
+    desc.set_absolute_size(size * Pango.SCALE)
+    layout.set_font_description(desc)
+    layout.set_width(max_width * Pango.SCALE)
+    layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+    layout.set_spacing(4 * Pango.SCALE)
+    layout.set_text(text, -1)
+    tw, th = layout.get_pixel_size()
+    pad_x, pad_y = 22, 18
+    banner_h = 88 if color_banner else 0
+    w = max(160 if color_banner else 80, tw + pad_x * 2)
+    h = max(48, th + pad_y * 2) + banner_h
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(1.0, 0.973, 0.851)  # #fff8d9
+    cr.paint()
+    if color_banner:
+        cr.set_source_rgb(*(v / 255 for v in ImageColor.getrgb(color_banner)))
+        cr.rectangle(0, 0, w, banner_h)
+        cr.fill()
+    cr.set_source_rgb(0.082, 0.145, 0.208)  # #152535
+    cr.translate(pad_x, banner_h + pad_y)
+    PangoCairo.show_layout(cr, layout)
+    surf.flush()
+    return Image.frombytes("RGBa", (w, h), surf.get_data(), "raw", "BGRa").convert("RGB")
+
+
 def draw_text(out, mark):
     import cairo
 
@@ -34,13 +102,16 @@ def draw_text(out, mark):
     l, t, r, b = max(0, l), max(0, t), min(r, out.width), min(b, out.height)
     if r <= l or b <= t:
         return
-    tile = cairo.ImageSurface(cairo.FORMAT_ARGB32, r - l, b - t)
+    bw, bh = r - l, b - t
+    tile = cairo.ImageSurface(cairo.FORMAT_ARGB32, bw, bh)
     cr = cairo.Context(tile)
-    cr.translate(x - l, y - t)
+    cr.set_antialias(cairo.ANTIALIAS_BEST)
     cr.set_source_rgb(*(v / 255 for v in ImageColor.getrgb(mark.color)))
     if mark.style == "底色":
-        cr.paint()
+        _rounded_rect(cr, 0, 0, bw, bh, min(6, bw / 4, bh / 4))
+        cr.fill()
         cr.set_source_rgb(1, 1, 1)
+    cr.translate(x - l, y - t)
     if mark.style == "白边":
         PangoCairo.layout_path(cr, mark.layout)
         cr.set_line_join(cairo.LINE_JOIN_ROUND)
@@ -54,11 +125,11 @@ def draw_text(out, mark):
         PangoCairo.show_layout(cr, mark.layout)
     tile.flush()
     layer = Image.frombytes(
-        "RGBa", (r - l, b - t), tile.get_data(), "raw", "BGRa"
+        "RGBa", (bw, bh), tile.get_data(), "raw", "BGRa"
     ).convert("RGBA")
     mask = layer.getchannel("A")
     if mark.alpha < 255:
-        mask = mask.point(lambda a: a * mark.alpha / 255)
+        mask = mask.point(lambda a: round(a * mark.alpha / 255))
     out.paste(layer, (l, t), mask)
 
 

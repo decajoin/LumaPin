@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from media import detect_box
 from editor import Canvas
 from raster import Raster
-from actions import copy_text, scan, menu_for, crop_box
+from actions import copy_image, copy_text, scan, menu_for, crop_box
 from capture import Snapshot
 from quick import Quick, wayland_copy
 
@@ -156,6 +156,85 @@ def pin(im, document=None):
     original = (im, document)
     previous = []
     mini = None
+    hud_text = ""
+    hud_timer = 0
+
+    def flash(msg):
+        nonlocal hud_text, hud_timer
+        hud_text = msg
+        if hud_timer:
+            GLib.source_remove(hud_timer)
+        hud_timer = GLib.timeout_add(950, clear_hud)
+        raster.widget.queue_draw()
+
+    def clear_hud():
+        nonlocal hud_text, hud_timer
+        hud_text = ""
+        hud_timer = 0
+        if not raster.closed:
+            raster.widget.queue_draw()
+        return False
+
+    def cleanup_hud(*_):
+        nonlocal hud_timer
+        if hud_timer:
+            GLib.source_remove(hud_timer)
+            hud_timer = 0
+
+    def draw_pin_overlay(cr):
+        if not raster.size:
+            return
+        rw, rh = raster.size
+        # Subtle dual-contrast 1px inset border so light-on-light and dark-on-dark pins stay visible.
+        if rw >= 6 and rh >= 6:
+            cr.save()
+            cr.set_line_width(1.0)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.30)
+            cr.rectangle(1.5, 1.5, rw - 3.0, rh - 3.0)
+            cr.stroke()
+            if locked:
+                cr.set_source_rgba(0.93, 0.44, 0.18, 0.88)
+            else:
+                cr.set_source_rgba(0.16, 0.40, 0.86, 0.58)
+            cr.rectangle(0.5, 0.5, rw - 1.0, rh - 1.0)
+            cr.stroke()
+            cr.restore()
+        if hud_text and rw >= 48 and rh >= 26:
+            import math
+            import gi as _gi
+
+            _gi.require_version("PangoCairo", "1.0")
+            from gi.repository import Pango, PangoCairo
+
+            cr.save()
+            layout = PangoCairo.create_layout(cr)
+            desc = Pango.FontDescription()
+            desc.set_family("Noto Sans CJK SC")
+            desc.set_absolute_size(12 * Pango.SCALE)
+            layout.set_font_description(desc)
+            layout.set_text(hud_text, -1)
+            tw, th = layout.get_pixel_size()
+            px, py = 8, 4
+            bx, by = 8, 8
+            bw, bh = min(rw - 16, tw + px * 2), min(rh - 16, th + py * 2)
+            rad = min(6.0, bh / 2.0)
+            cr.new_sub_path()
+            cr.arc(bx + bw - rad, by + rad, rad, -math.pi / 2, 0)
+            cr.arc(bx + bw - rad, by + bh - rad, rad, 0, math.pi / 2)
+            cr.arc(bx + rad, by + bh - rad, rad, math.pi / 2, math.pi)
+            cr.arc(bx + rad, by + rad, rad, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+            cr.set_source_rgba(0.07, 0.12, 0.20, 0.82)
+            cr.fill()
+            cr.rectangle(bx + 2, by, max(0, bw - 4), bh)
+            cr.clip()
+            cr.set_source_rgb(1, 1, 1)
+            cr.translate(bx + px, by + py)
+            PangoCairo.show_layout(cr, layout)
+            cr.restore()
+
+    raster.overlay = draw_pin_overlay
+    w.connect("destroy", cleanup_hud)
 
     def replace_image(image, doc=None, remember=True):
         nonlocal im, document, scale, mini
@@ -183,32 +262,39 @@ def pin(im, document=None):
     def toggle_lock():
         nonlocal locked
         locked = not locked
+        flash("已锁定位置" if locked else "已解锁位置")
 
     def toggle_above():
         nonlocal above
         above = not above
         w.set_keep_above(above)
+        flash("窗口已置顶" if above else "已取消置顶")
 
     def zoom(value):
         nonlocal scale, mini
         mini = None
         scale = min(value, 6000 / max(im.size))
         show()
+        flash(f"{scale:.0%}")
 
     def thumbnail():
         nonlocal scale, mini
         if mini is None:
             mini = scale
             scale = min(scale, 160 / max(im.size))
+            show()
+            flash("缩略图")
         else:
             scale, mini = mini, None
-        show()
+            show()
+            flash(f"{scale:.0%}")
 
     def save():
         path = choose(w, "png")
         if path:
             try:
                 im.save(path)
+                flash("已保存")
             except OSError as exc:
                 d = Gtk.MessageDialog(
                     transient_for=w, buttons=Gtk.ButtonsType.CLOSE, text=str(exc)
@@ -220,20 +306,24 @@ def pin(im, document=None):
         area = crop_box(w, im, pix)
         if area:
             replace_image(im.crop(area))
+            flash("已裁剪")
 
     def undo():
         if previous:
             replace_image(*previous.pop(), remember=False)
+            flash("已撤销")
 
     def copy():
-        clipboard.set_image(pix(im))
-        clipboard.store()
+        copy_image(im, pix)
+        flash("已复制")
 
     def opacity(step):
         w.set_opacity(max(0.15, min(1, w.get_opacity() + step)))
+        flash(f"不透明度 {w.get_opacity():.0%}")
 
     def rotate(method):
         replace_image(im.transpose(method))
+        flash("已旋转")
 
     def popup(e):
         T = Image.Transpose
@@ -265,18 +355,19 @@ def pin(im, document=None):
         ).popup_at_pointer(e)
 
     def key(_, e):
-        name = Gdk.keyval_name(e.keyval)
+        name = Gdk.keyval_name(e.keyval) or ""
+        low = name.lower()
         fn = (
             {"c": copy, "s": save, "z": undo, "0": lambda: zoom(1)}
             if e.state & Gdk.ModifierType.CONTROL_MASK
             else {
-                "Escape": w.destroy,
+                "escape": w.destroy,
                 "space": edit,
-                "Tab": thumbnail,
+                "tab": thumbnail,
                 "r": lambda: rotate(Image.Transpose.ROTATE_270),
                 "o": lambda: scan(w, im, "ocr"),
             }
-        ).get(name)
+        ).get(low)
         if fn:
             fn()
             return True
@@ -312,6 +403,7 @@ def pin(im, document=None):
                 round(e.x_root - e.x * target_w / max(1, width)),
                 round(e.y_root - e.y * target_h / max(1, height)),
             )
+            flash(f"{scale:.0%}")
         return True
 
     def click(_, e):
@@ -451,21 +543,25 @@ class App(Gtk.Window):
             if not text:
                 self.note.set_text("请先复制图片或文字")
                 return
-            import re, textwrap
+            import re
+            from inline_text import render_note_image
+            from editor import FONT_FILE
+            from marks import DEFAULT_FONT
 
             color = re.fullmatch("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", text)
-            font = ImageFont.truetype(
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 20, index=2
+            family = DEFAULT_FONT
+            try:
+                saved_font = FONT_FILE.read_text(encoding="utf-8").strip()
+                if saved_font:
+                    family = saved_font
+            except (OSError, UnicodeError):
+                pass
+            im = render_note_image(
+                text[:4096],
+                family=family,
+                size=20,
+                color_banner=text if color else None,
             )
-            lines = "\n".join(textwrap.fill(s, 32) for s in text[:4096].splitlines())
-            w, h = ImageDraw.Draw(Image.new("RGB", (1, 1))).multiline_textbbox(
-                (0, 0), lines, font=font
-            )[2:]
-            im = Image.new("RGB", (w + 40, h + 40 + (90 if color else 0)), "#fff8d9")
-            d = ImageDraw.Draw(im)
-            if color:
-                d.rectangle((0, 0, w + 40, 90), text)
-            d.multiline_text((20, 110 if color else 20), lines, "#152535", font)
         if edit:
             self.hide()
             Canvas(self, im, pix, choose)

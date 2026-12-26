@@ -20,12 +20,11 @@ sudo apt install python3-gi python3-gi-cairo python3-pil python3-numpy \
   xdg-desktop-portal-gnome xwayland
 ```
 
-需要文字识别和扫码时，再安装以下依赖。扫码库安装在项目的 `.deps/` 目录中。
+需要文字识别和扫码时，再安装以下依赖，统一装在项目的 `.deps/` 目录中。文字识别优先使用 RapidOCR（PP-OCRv6 ONNX，自带标准离线模型），未安装时自动回退到 Tesseract。
 
 ```bash
-sudo apt install tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-chi-tra \
-  tesseract-ocr-eng python3-pip
-/usr/bin/python3 -m pip install --target .deps --no-deps zxing-cpp==3.2.2
+sudo apt install python3-pip
+/usr/bin/python3 -m pip install --target .deps rapidocr onnxruntime zxing-cpp==3.2.2
 ```
 
 ### 2. 添加应用入口
@@ -72,7 +71,7 @@ gnome-extensions disable lumapin@local
 
 ## 开发与测试
 
-`lumapin.py` 管理主窗口与贴图，`native.py` 和 `shell/` 对接 GNOME。`editor.py` 处理画布交互，`marks.py`、`geometry.py`、`inline_text.py` 和 `raster.py` 分别负责标注合成、几何变换、文字排版和缩放显示。
+`lumapin.py` 管理主窗口与贴图，`native.py` 和 `shell/` 对接 GNOME。`editor.py` 处理画布交互，`marks.py`、`geometry.py`、`inline_text.py` 和 `raster.py` 分别负责标注合成、几何变换、文字排版和缩放显示，`ocr.py` 负责本机文字识别与排版还原。
 
 安装上述依赖后，在图形会话中运行测试。打包脚本会在项目上级目录生成 `LumaPin-source.zip`，其中不含本机依赖和个人设置。
 

@@ -60,12 +60,11 @@ cd LumaPin
 <details>
 <summary><strong>可选：启用文字识别和扫码</strong></summary>
 
-在 LumaPin 项目目录中执行以下命令。
+在 LumaPin 项目目录中执行以下命令。文字识别默认使用本机 RapidOCR（PP-OCRv6 ONNX），未安装时自动回退到 Tesseract。
 
 ```bash
-sudo apt install tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-chi-tra \
-  tesseract-ocr-eng python3-pip
-/usr/bin/python3 -m pip install --target .deps --no-deps zxing-cpp==3.2.2
+sudo apt install python3-pip
+/usr/bin/python3 -m pip install --target .deps rapidocr onnxruntime zxing-cpp==3.2.2
 ```
 
 </details>
