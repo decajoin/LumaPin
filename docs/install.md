@@ -67,7 +67,7 @@ gnome-shell --version
 gnome-extensions disable lumapin@local
 ```
 
-要移除应用菜单入口，删除 `~/.local/share/applications/lumapin.desktop`。字体偏好默认保存在 `~/.config/lumapin/font-family`。
+要移除应用菜单入口，删除 `~/.local/share/applications/lumapin.desktop`。个人偏好保存在 `~/.config/lumapin/`（`font-family` 为字体、`options.json` 为标注工具参数、`ocr.json` 为识别模式与 Markdown 开关）；高精度 OCR 模型缓存在 `~/.cache/lumapin/ocr/`，可随时删除以重置或释放空间。
 
 ## 开发与测试
 

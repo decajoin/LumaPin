@@ -24,10 +24,10 @@ The LumaPin interface is currently in Simplified Chinese. Here are the buttons f
 
 | Button | What it does |
 | --- | --- |
-| **贴图 · Pin** | Keep a screenshot above other windows while you work. Scroll to zoom and double-click to close. |
-| **标注 · Annotate** | Draw arrows, add notes, or cover sensitive details. Press Enter to copy the result and close the editor. |
-| **识别文字 · OCR** | Extract English, Simplified Chinese, or Traditional Chinese text. Review it and copy just the part you need. |
-| **扫码 · Scan** | Read a QR code or barcode on your screen. Preview the result without opening links automatically. |
+| **贴图 · Pin** | Keep a screenshot above other windows with a crisp border and lightweight HUD. Scroll to zoom, `Ctrl` + scroll for opacity, double-click to close. |
+| **标注 · Annotate** | Draw anti-aliased arrows, add notes, or cover sensitive details with one-click color swatches. Press Enter to copy and close. |
+| **识别文字 · OCR** | Extract Chinese and English text locally with RapidOCR, preserving Markdown tables, headings, and lists. Toggle Markdown/plain text or switch to High Accuracy anytime. |
+| **扫码 · Scan** | Read QR codes and barcodes (including tiny, tight-cropped, or dark-mode inverted codes) without opening links automatically. |
 
 All image processing and recognition run locally. Once the extension is active, you can use the shortcut without opening the LumaPin launcher.
 
@@ -35,8 +35,8 @@ All image processing and recognition run locally. Once the extension is active, 
 
 ![LumaPin editor showing a progress chart with a highlight, a numbered note, an arrow, and a selected rectangle](docs/images/editor.png)
 
-- **Adjust a mark.** Drag it to move it, or drag an endpoint to redirect an arrow. Hold <kbd>Shift</kbd> while drawing with the brush to make a straight line.
-- **Type on the canvas.** Choose the text tool and click where you want to write. Press <kbd>Enter</kbd> for a new line and <kbd>Esc</kbd> to finish. Click the text again to edit it. LumaPin remembers your last font.
+- **Adjust a mark.** Drag it to move it, or drag an endpoint to redirect an arrow. Hold <kbd>Shift</kbd> while drawing with the brush to make a straight line. Switch tools with single keys (`V/A/R/E/L/K/P/H/T/N/M/B/G/Z/W/X`) and pick colors in one click from the preset swatches.
+- **Type on the canvas.** Press <kbd>T</kbd> (or <kbd>Shift</kbd> + <kbd>8</kbd>) and click where you want to write. Press <kbd>Enter</kbd> for a new line and <kbd>Esc</kbd> to finish. Click the text again to edit it. LumaPin remembers your last font and each tool's color, size, style, and opacity.
 - **Update a pin.** Focus the pin and press <kbd>Space</kbd>. Click **应用到贴图** to apply your changes. Press Space again to keep editing the same marks.
 
 To annotate an existing image, open LumaPin from the applications menu. Choose **选择图片进行标注** for a file or **从剪贴板标注** for the clipboard.
@@ -79,10 +79,11 @@ sudo apt install python3-pip
 | Pin | Scroll / Ctrl + Scroll | Zoom / adjust opacity |
 | Pin | Ctrl + 0 / Tab | Restore original size / toggle thumbnail view |
 | Pin | Space | Edit the pinned image |
-| Editor | Shift + 8 | Switch to the text tool |
-| Editor | Ctrl + Scroll | Zoom the canvas without changing export resolution |
+| Editor | V / A / R / E / P / T / M / N / X | Switch common tools (Select, Arrow, Rect, Ellipse, Brush, Text, Mosaic, Number, Eraser; hover any tool for its key) |
+| Editor | Ctrl + Scroll / Middle-drag | Zoom toward cursor / pan the canvas without changing export resolution |
 | Editor | Ctrl + C / Ctrl + S | Copy the image / save a PNG |
 | Editor | Enter | Copy and close after you finish typing or drawing a polyline |
+| OCR / Scan | Ctrl + Enter | Copy all recognized text and close the dialog |
 
 ## Troubleshooting
 
